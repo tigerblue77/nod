@@ -29,7 +29,7 @@ out of the list once an upstream release ships it:
 | Branch | What it does | Upstream |
 | --- | --- | --- |
 | `fix/allow-http-on-private-network` | `NOD_ALLOW_PRIVATE_HTTP=true` lets the server be opened over plain HTTP on a private network address | n8n-io/nod#2238 |
-| `feat/password-sign-in` | `NOD_AUTH_PASSWORD` lets browsers sign in with a password, with failed attempts slowed down; the token keeps working | not proposed yet |
+| `feat/password-sign-in` | `NOD_AUTH_PASSWORD` lets browsers sign in with a password, with failed attempts slowed down; the token keeps working | n8n-io/nod#2257 |
 
 A patch that no longer applies fails the build with the commit's name, and nothing is pushed.
 
