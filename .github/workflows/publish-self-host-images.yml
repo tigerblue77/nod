@@ -30,6 +30,8 @@ jobs:
       packages: write
     env:
       UPSTREAM: n8n-io/nod
+      # Branches of this repository applied, in order, on top of the upstream release until upstream ships them.
+      PATCHES: fix/allow-http-on-private-network
       REQUESTED_TAG: ${{ inputs.tag }}
       REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
     steps:
@@ -49,10 +51,24 @@ jobs:
             exit 1
           fi
           registry="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          version="${tag#nod-v}"
+          patches=""
+          build_tag="$version"
+          for branch in $PATCHES; do
+            sha="$(git ls-remote "https://github.com/$GITHUB_REPOSITORY" "refs/heads/$branch" | cut -f1)"
+            if [ -z "$sha" ]; then
+              echo "::error::Patch branch '$branch' does not exist in $GITHUB_REPOSITORY"
+              exit 1
+            fi
+            patches="$patches $sha"
+            build_tag="$build_tag-$(printf '%.7s' "$sha")"
+          done
           {
             echo "tag=$tag"
-            echo "version=${tag#nod-v}"
+            echo "version=$version"
             echo "registry=$registry"
+            echo "patches=${patches# }"
+            echo "build_tag=$build_tag"
           } >> "$GITHUB_OUTPUT"
       - name: Log in to the registry
         env:
@@ -62,15 +78,15 @@ jobs:
         id: published
         env:
           REGISTRY: ${{ steps.release.outputs.registry }}
-          VERSION: ${{ steps.release.outputs.version }}
+          BUILD_TAG: ${{ steps.release.outputs.build_tag }}
         run: |
           set -eu
           missing=false
-          for service in server browser workspace; do
-            docker manifest inspect "$REGISTRY/nod-$service:$VERSION" > /dev/null 2>&1 || missing=true
+          for service in server browser workspace runtime; do
+            docker manifest inspect "$REGISTRY/nod-$service:$BUILD_TAG" > /dev/null 2>&1 || missing=true
           done
           if [ "$missing" = false ] && [ "$REBUILD" != true ]; then
-            echo "Release $VERSION is already published."
+            echo "Build $BUILD_TAG is already published."
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
@@ -81,7 +97,27 @@ jobs:
         with:
           repository: ${{ env.UPSTREAM }}
           ref: refs/tags/${{ steps.release.outputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Apply the patches
+        if: steps.published.outputs.build == 'true' && steps.release.outputs.patches != ''
+        env:
+          PATCH_HEADS: ${{ steps.release.outputs.patches }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -eu
+          for sha in $PATCH_HEADS; do
+            git fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY" "$sha"
+            for commit in $(git rev-list --reverse --no-merges "$sha" ^origin/main); do
+              if ! git -c user.name='github-actions[bot]' \
+                  -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                  cherry-pick "$commit"; then
+                echo "::error::Commit $commit of patch $sha no longer applies to $TAG. Rebase its branch, or drop it from PATCHES once upstream ships it."
+                exit 1
+              fi
+            done
+          done
+          git log --oneline "refs/tags/$TAG..HEAD"
       - name: Set up Node.js for the stack check
         if: steps.published.outputs.build == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -91,43 +127,77 @@ jobs:
         if: steps.published.outputs.build == 'true'
         env:
           VERSION: ${{ steps.release.outputs.version }}
+          BUILD_TAG: ${{ steps.release.outputs.build_tag }}
+          PATCH_HEADS: ${{ steps.release.outputs.patches }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -eu
-          revision="$(git rev-parse HEAD)"
+          revision="$(git rev-parse "refs/tags/$TAG^{commit}")"
           build() {
             docker buildx build --load --platform linux/amd64 \
               --file "$2" \
               --tag "nod-$1:$VERSION" \
               --label "org.opencontainers.image.revision=$revision" \
-              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.version=$BUILD_TAG" \
               --label "org.opencontainers.image.source=https://github.com/$UPSTREAM" \
               --label "org.opencontainers.image.licenses=Apache-2.0" \
-              .
+              --label "io.github.$GITHUB_REPOSITORY_OWNER.nod.patches=$PATCH_HEADS" \
+              "$3"
           }
-          build server deployment/self-host/Dockerfile
-          build browser Dockerfile.browser
-          build workspace Dockerfile.workspace
+          build server deployment/self-host/Dockerfile .
+          build browser Dockerfile.browser .
+          build workspace Dockerfile.workspace .
+          runtime_base="$(yq -r '.services.runtime.image' deployment/self-host/compose.yaml)"
+          if [ -z "$runtime_base" ] || [ "$runtime_base" = null ]; then
+            echo "::error::deployment/self-host/compose.yaml names no runtime image"
+            exit 1
+          fi
+          context="$RUNNER_TEMP/runtime"
+          mkdir -p "$context"
+          cp deployment/self-host/docker-proxy.mjs "$context/"
+          printf 'FROM %s\nCOPY docker-proxy.mjs /app/docker-proxy.mjs\nCMD ["node", "/app/docker-proxy.mjs"]\n' \
+            "$runtime_base" > "$context/Dockerfile"
+          build runtime "$context/Dockerfile" "$context"
       - name: Validate the stack
         if: steps.published.outputs.build == 'true'
         env:
           NOD_IMAGE_TAG: ${{ steps.release.outputs.version }}
         run: node deployment/self-host/check.mjs
+      - name: Validate the runtime image
+        if: steps.published.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -eu
+          id="$(docker run --detach --rm --publish 127.0.0.1:2375:2375 \
+            --env WORKSPACE_CONTAINER=nod-workspace-check --env BROWSER_CONTAINER=nod-browser-check \
+            --volume /var/run/docker.sock:/var/run/docker.sock "nod-runtime:$VERSION")"
+          trap 'docker rm --force "$id" > /dev/null' EXIT
+          for _ in $(seq 1 20); do
+            curl --silent --fail http://127.0.0.1:2375/_ping > /dev/null && break
+            sleep 1
+          done
+          curl --silent --fail http://127.0.0.1:2375/_ping > /dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:2375/containers/json)" = 403
       - name: Push the images
         if: steps.published.outputs.build == 'true'
         env:
           REGISTRY: ${{ steps.release.outputs.registry }}
           VERSION: ${{ steps.release.outputs.version }}
+          BUILD_TAG: ${{ steps.release.outputs.build_tag }}
         run: |
           set -eu
           newest="$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" 'nod-v*' \
             | sed 's#.*refs/tags/##' \
             | grep -E '^nod-v[0-9]+\.[0-9]+\.[0-9]+$' \
             | sort -V | tail -n 1)"
-          for service in server browser workspace; do
-            docker tag "nod-$service:$VERSION" "$REGISTRY/nod-$service:$VERSION"
-            docker push "$REGISTRY/nod-$service:$VERSION"
-            if [ "nod-v$VERSION" = "$newest" ]; then
-              docker tag "nod-$service:$VERSION" "$REGISTRY/nod-$service:latest"
-              docker push "$REGISTRY/nod-$service:latest"
-            fi
+          tags="$BUILD_TAG"
+          if [ "nod-v$VERSION" = "$newest" ]; then
+            tags="$tags latest"
+          fi
+          for service in server browser workspace runtime; do
+            for tag in $tags; do
+              docker tag "nod-$service:$VERSION" "$REGISTRY/nod-$service:$tag"
+              docker push "$REGISTRY/nod-$service:$tag"
+            done
           done
