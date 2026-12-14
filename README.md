@@ -29,6 +29,7 @@ out of the list once an upstream release ships it:
 | Branch | What it does | Upstream |
 | --- | --- | --- |
 | `fix/allow-http-on-private-network` | `NOD_ALLOW_PRIVATE_HTTP=true` lets the server be opened over plain HTTP on a private network address | n8n-io/nod#2238 |
+| `feat/password-sign-in` | `NOD_AUTH_PASSWORD` lets browsers sign in with a password, with failed attempts slowed down; the token keeps working | not proposed yet |
 
 A patch that no longer applies fails the build with the commit's name, and nothing is pushed.
 
@@ -36,7 +37,7 @@ A patch that no longer applies fails the build with the commit's name, and nothi
 
 | Tag | Content |
 | --- | --- |
-| `0.10.15-bdc8338` | the release, with the patches whose branch heads start with those hashes |
+| `0.10.15-bdc8338-88b4b4b` | the release, with the patches whose branch heads start with those hashes, in `PATCHES` order |
 | `0.10.15` | the release as upstream tagged it, only when `PATCHES` is empty |
 | `latest` | the newest release, with the current patches |
 

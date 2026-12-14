@@ -34,7 +34,7 @@ jobs:
     env:
       UPSTREAM: n8n-io/nod
       # Branches of this repository applied, in order, on top of the upstream release until upstream ships them.
-      PATCHES: fix/allow-http-on-private-network
+      PATCHES: fix/allow-http-on-private-network feat/password-sign-in
       REQUESTED_TAG: ${{ inputs.tag }}
       REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
     steps:
