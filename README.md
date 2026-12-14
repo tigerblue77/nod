@@ -28,7 +28,7 @@ out of the list once an upstream release ships it:
 
 | Branch | What it does | Upstream |
 | --- | --- | --- |
-| `fix/allow-http-on-private-network` | `NOD_ALLOW_PRIVATE_HTTP=true` lets the server be opened over plain HTTP on a private network address | pull request from that branch to `n8n-io/nod` |
+| `fix/allow-http-on-private-network` | `NOD_ALLOW_PRIVATE_HTTP=true` lets the server be opened over plain HTTP on a private network address | n8n-io/nod#2238 |
 
 A patch that no longer applies fails the build with the commit's name, and nothing is pushed.
 
