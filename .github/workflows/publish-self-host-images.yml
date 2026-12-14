@@ -1,0 +1,133 @@
+name: Publish self-host images
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Upstream tag to build, such as nod-v0.10.15. Empty builds the newest nod-v release.
+        required: false
+        default: ''
+      rebuild:
+        description: Build and push even when the images of that release already exist
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-self-host-images
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, validate and push the images of an upstream release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      UPSTREAM: n8n-io/nod
+      REQUESTED_TAG: ${{ inputs.tag }}
+      REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
+    steps:
+      - name: Pick the release
+        id: release
+        run: |
+          set -eu
+          tag="$REQUESTED_TAG"
+          if [ -z "$tag" ]; then
+            tag="$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" 'nod-v*' \
+              | sed 's#.*refs/tags/##' \
+              | grep -E '^nod-v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -n 1)"
+          fi
+          if ! printf '%s\n' "$tag" | grep -Eq '^nod-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::No upstream release tag of the form nod-vX.Y.Z: '$tag'"
+            exit 1
+          fi
+          registry="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "tag=$tag"
+            echo "version=${tag#nod-v}"
+            echo "registry=$registry"
+          } >> "$GITHUB_OUTPUT"
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Skip a release already published
+        id: published
+        env:
+          REGISTRY: ${{ steps.release.outputs.registry }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -eu
+          missing=false
+          for service in server browser workspace; do
+            docker manifest inspect "$REGISTRY/nod-$service:$VERSION" > /dev/null 2>&1 || missing=true
+          done
+          if [ "$missing" = false ] && [ "$REBUILD" != true ]; then
+            echo "Release $VERSION is already published."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check out the upstream release
+        if: steps.published.outputs.build == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.UPSTREAM }}
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          persist-credentials: false
+      - name: Set up Node.js for the stack check
+        if: steps.published.outputs.build == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: package.json
+      - name: Build the images
+        if: steps.published.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -eu
+          revision="$(git rev-parse HEAD)"
+          build() {
+            docker buildx build --load --platform linux/amd64 \
+              --file "$2" \
+              --tag "nod-$1:$VERSION" \
+              --label "org.opencontainers.image.revision=$revision" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.source=https://github.com/$UPSTREAM" \
+              --label "org.opencontainers.image.licenses=Apache-2.0" \
+              .
+          }
+          build server deployment/self-host/Dockerfile
+          build browser Dockerfile.browser
+          build workspace Dockerfile.workspace
+      - name: Validate the stack
+        if: steps.published.outputs.build == 'true'
+        env:
+          NOD_IMAGE_TAG: ${{ steps.release.outputs.version }}
+        run: node deployment/self-host/check.mjs
+      - name: Push the images
+        if: steps.published.outputs.build == 'true'
+        env:
+          REGISTRY: ${{ steps.release.outputs.registry }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -eu
+          newest="$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" 'nod-v*' \
+            | sed 's#.*refs/tags/##' \
+            | grep -E '^nod-v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -n 1)"
+          for service in server browser workspace; do
+            docker tag "nod-$service:$VERSION" "$REGISTRY/nod-$service:$VERSION"
+            docker push "$REGISTRY/nod-$service:$VERSION"
+            if [ "nod-v$VERSION" = "$newest" ]; then
+              docker tag "nod-$service:$VERSION" "$REGISTRY/nod-$service:latest"
+              docker push "$REGISTRY/nod-$service:latest"
+            fi
+          done
