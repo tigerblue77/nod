@@ -1,6 +1,9 @@
 name: Publish self-host images
 
 on:
+  push:
+    branches: [images]
+    paths: [.github/workflows/publish-self-host-images.yml]
   schedule:
     - cron: '41 4 * * *'
   workflow_dispatch:

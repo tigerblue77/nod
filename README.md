@@ -4,7 +4,7 @@ This branch holds no Nod source. It only publishes container images of the upstr
 [n8n-io/nod](https://github.com/n8n-io/nod) self-host stack, which upstream builds and validates
 but does not push to any registry.
 
-Every day, `.github/workflows/publish-self-host-images.yml` looks for the newest upstream
+Every day, and whenever it changes, `.github/workflows/publish-self-host-images.yml` looks for the newest upstream
 `nod-vX.Y.Z` tag. When its images are not published yet, it checks that tag out, applies the
 patches listed below, builds the images from upstream's own Dockerfiles, runs upstream's own stack
 check (`deployment/self-host/check.mjs`) against them, and pushes them:
